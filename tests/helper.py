@@ -234,6 +234,75 @@ def make_model(name="TryTest"):
     return d, new.Name
 
 
+def make_arm(name="Arm", nested=False):
+    """A simple arm of four parts: a post, two bars and a slide with a tool, with holes on
+    the axes. In a file of its own (App::Part "Arm"); shown by a link in the model that is
+    returned. nested: every part sits in the App::Part of the one before. Joint file included."""
+    import json
+    import Part
+    V = App.Vector
+    src = App.newDocument(name + "Parts")
+    arm = src.addObject("App::Part", "Arm")
+
+    def add(n, shape, colour, holder, at=V()):
+        o = src.addObject("Part::Feature", n)
+        o.Shape = shape
+        o.ViewObject.ShapeColor = colour
+        holder.addObject(o)
+        o.Placement.Base = at
+        return o
+    hole = lambda s, x, z, r=4: s.cut(Part.makeCylinder(r, 200, V(x, -100, z), V(0, 1, 0)))
+    bar = lambda l: hole(hole(Part.makeBox(l + 24, 10, 24, V(-12, -5, -12)), 0, 0), l, 0)
+    post = Part.makeBox(60, 60, 8, V(-30, -40, 0)).fuse(hole(Part.makeBox(24, 10, 92, V(-12, -20, 8)), 0, 88)).removeSplitter()
+    # turning post (about Z), shoulder at z 88, elbow 100 further, slide 80 further
+    seats = [V(0, 0, 0), V(0, 0, 88), V(100, 0, 88), V(180, 0, 88)]
+    shapes = [post, bar(100), bar(80).translated(V(0, 12, 0)), Part.makeBox(10, 10, 60, V(-5, 20, -45))]
+    colours = [(0.75, 0.77, 0.8), (0.95, 0.6, 0.2), (0.35, 0.6, 0.85), (0.4, 0.7, 0.45)]
+    names = ["Post", "Upper", "Lower", "Tool"]
+    holder, base = arm, V()
+    for n, s, c, p in zip(names, shapes, colours, seats):
+        if nested:
+            q = src.addObject("App::Part", n + "Joint")
+            holder.addObject(q)
+            q.Placement.Base = p - base
+            holder, base = q, p
+            add(n, s, c, q)
+        else:
+            add(n, s, c, arm, p)
+    src.recompute()
+    src.saveAs(os.path.join(OUT, name + " parts.FCStd"))
+    d = App.newDocument(name)
+    path = os.path.join(OUT, name + ".FCStd")
+    d.saveAs(path)  # a link to another file needs this
+    table = d.addObject("Part::Box", "Table")
+    table.Length, table.Width, table.Height = 420, 220, 10
+    table.Placement.Base = V(-100, -110, -10)
+    table.ViewObject.ShapeColor = (0.85, 0.8, 0.7)
+    link = d.addObject("App::Link", "ArmLink")
+    link.LinkedObject = arm
+    link.Placement = App.Placement(V(20, 10, 0), App.Rotation(V(0, 0, 1), 20))
+    d.recompute()
+    d.save()
+    end = "Joint" if nested else ""
+    rows = [("Turn", "Arm", "turning", V(0, 0, 0), V(0, 0, 1), -180, 180, 0, "Post", None),
+            ("Shoulder", "Arm", "turning", V(0, 0, 88), V(0, -1, 0), -30, 120, 10, "Upper", "Turn"),
+            ("Elbow", "Arm", "turning", V(100, 0, 88), V(0, -1, 0), -150, 150, 0, "Lower", "Shoulder"),
+            ("Reach", "Tool", "sliding", V(180, 0, 88), V(0, 0, -1), 0, 40, 0, "Tool", "Elbow")]
+    js = [{"name": a, "group": g, "kind": k, "within": "ArmLink", "point": list(p), "direction": list(v), "limits": [lo, hi], "start": st,
+           "parts": ["ArmLink/" + part + end], "parent": up} for a, g, k, p, v, lo, hi, st, part, up in rows]
+    with open(os.path.join(OUT, name + ".joints.json"), "w") as f:
+        json.dump({"format": "tryout-joints", "version": 1, "joints": js}, f, indent=1)
+    for x in (src, d):
+        Gui.getDocument(x.Name).Modified = False
+    App.setActiveDocument(d.Name)
+    Gui.activateView("Gui::View3DInventor", True)
+    pump(0.2)
+    view().viewIsometric()
+    view().fitAll()
+    pump(0.3)
+    return d, src
+
+
 def run(*tests):
     """Run after FreeCAD is up, one FreeCAD for the whole file, then quit.
     TRYOUT_ONLY=start,holes runs only these."""

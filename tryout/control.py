@@ -8,11 +8,23 @@ import FreeCADGui as Gui
 from PySide import QtCore
 
 from . import holes, layouts, parts
+from .making import Making
 from .mouse import Mouse
 from .overlay import Overlay
 from .session import Session
 
 sessions = {}  # {document name: Session}; outlives the panel, so Undo works after reopening
+
+
+class Closed:
+    """Forgets models that are closed while the panel is closed too."""
+    on = False
+
+    def slotDeletedDocument(self, doc):
+        sessions.pop(doc.Name, None)
+
+
+_closed = Closed()
 
 
 class Control(QtCore.QObject):
@@ -22,10 +34,14 @@ class Control(QtCore.QObject):
         self.session = self.view = self.overlay = self.mouse = None
         self.drag_on, self.snap, self.level = True, 0, 0
         self.hole_step, self.first_hole = 0, None
+        self.making = None  # making.Making while a joint is being made or changed
         self.closed = self._own = self._editing = False
         self._later = QtCore.QTimer(self, singleShot=True, interval=0)
         self._later.timeout.connect(self.guarded(self._catch_up))
         self._stale, self._new_selection, self._new_view = False, False, False
+        if _closed.on:
+            App.removeDocumentObserver(_closed)
+            _closed.on = False
         App.addDocumentObserver(self)
         Gui.addDocumentObserver(self._gui_events)
         Gui.Selection.addObserver(self)
@@ -72,21 +88,46 @@ class Control(QtCore.QObject):
         name = doc.Name if doc else None
         same_doc = self.session is not None and doc is not None and self.session.doc == doc
         if same_doc and view == self.view:
+            if not self.making and self.session.read_joints():  # the file was changed by hand
+                self.changed()
             return
         self.detach()
+        if not same_doc:
+            self.panel.say("")
+        mouse = None
+        if doc is not None:
+            try:
+                mouse = Mouse(self, view)
+            except RuntimeError:  # its window is gone; FreeCAD tells when another one is in front
+                doc = None
         if doc is None:
             self.panel.refresh()
             return
         if name not in sessions or sessions[name].doc != doc:
             sessions[name] = Session(doc)
-        self.session, self.view = sessions[name], view
-        self.overlay, self.mouse = Overlay(view), Mouse(self, view)
+        else:
+            sessions[name].read_joints()
+        self.session, self.view, self.mouse = sessions[name], view, mouse
+        self.overlay = Overlay(view)
+        self._pause(name)
         self._editing = gdoc.getInEdit() is not None
         self._from_freecad()
         self.changed()
 
+    def _pause(self, name):
+        """Only the model in the active window moves parts of linked files. So another
+        model with the same linked file, or that file itself, is seen as it is."""
+        for n, s in sessions.items():
+            if n != name and not s.engine.paused:
+                s.engine.paused = True
+                s.engine.place()
+        s = sessions[name]
+        s.engine.paused = s.engine._dragging = False  # also ends a drag whose window was closed
+        s.engine.place()
+
     def detach(self):
         self.stop_holes(quiet=True)
+        self.stop_making()
         if self.mouse:
             self.mouse.remove()
         if self.overlay:
@@ -102,9 +143,12 @@ class Control(QtCore.QObject):
         self.detach()
         for o, f in ((self, App.removeDocumentObserver), (self._gui_events, Gui.removeDocumentObserver), (self, Gui.Selection.removeObserver)):
             f(o)
+        App.addDocumentObserver(_closed)
+        _closed.on = True
         for s in list(sessions.values()):
             try:
                 s.put_everything_back()
+                s.engine.paused = False
                 s.set_keys([])
             except Exception:
                 App.Console.PrintError("Try out: " + traceback.format_exc())
@@ -116,10 +160,12 @@ class Control(QtCore.QObject):
 
     def slotChangedObject(self, obj, prop):
         doc = obj.Document  # None while the object is being made
-        s = sessions.get(doc.Name) if doc else None
-        if s and prop not in ("Label", "ExpressionEngine"):
-            if prop == "Visibility":
-                s.engine.forget_visibility(obj.Name)
+        if doc is None or prop in ("Label", "ExpressionEngine"):
+            return
+        s = sessions.get(doc.Name)
+        if s and prop == "Visibility":
+            s.engine.forget_visibility(obj.Name)
+        if s or any(doc.Name in x.engine.linked for x in sessions.values()):
             self._stale = True
             self._soon()
 
@@ -131,14 +177,20 @@ class Control(QtCore.QObject):
         self._soon()
 
     def slotDeletedObject(self, obj):
-        s = sessions.get(obj.Document.Name)
+        name = obj.Document.Name
+        s = sessions.get(name)
+        for x in sessions.values():
+            if x is s or name in x.engine.linked:
+                x.engine.drop(name, obj.Name)
+                self._stale = True
+                self._soon()
         if s:
-            s.engine.drop(obj.Name)
             s.keys = [k for k in s.keys if k.partition("#")[0] != obj.Name]
-            self._stale = True
-            self._soon()
 
     def slotDeletedDocument(self, doc):
+        for x in sessions.values():
+            x.engine.drop(doc.Name)
+            self._stale = self._stale or doc.Name in x.engine.linked
         s = sessions.pop(doc.Name, None)
         if s is not None and s is self.session:
             self.detach()
@@ -161,7 +213,7 @@ class Control(QtCore.QObject):
             self._stale = False
             if not self._editing and not (self.mouse and self.mouse.dragging):
                 for s in list(sessions.values()):
-                    s.engine.reapply()
+                    s.model_changed()
             self.changed()
         if self._new_selection:
             self._new_selection = False
@@ -177,13 +229,11 @@ class Control(QtCore.QObject):
     def editing(self, on, name):
         """While an object is being edited FreeCAD needs the true positions."""
         self._editing = on
-        s = sessions.get(name)
-        if s:
-            if on:
-                state = s.state
-                s.engine.apply(type(state)({}, state.hidden, state.clear, state.shown))
-            else:
-                s.engine.apply(s.history[s.at])
+        for s in sessions.values():
+            if s.doc.Name == name or name in s.engine.linked:
+                now = s.history[s.at]
+                s.engine._dragging = False
+                s.engine.apply(now._replace(moves={}, joints={}, spread=None) if on else now)
         self.changed()
 
     # ---------------------------------------------------------------------- selection
@@ -197,7 +247,7 @@ class Control(QtCore.QObject):
     def _from_freecad(self):
         """Take over what is selected in the tree or by another tool."""
         s = self.session
-        if s is None or (self.mouse and self.mouse.press):
+        if s is None or self.making or (self.mouse and self.mouse.press):
             return
         found = []
         for x in Gui.Selection.getSelectionEx(s.doc.Name, 0):
@@ -210,11 +260,15 @@ class Control(QtCore.QObject):
             s.pick(k, self.level, add=i > 0)
 
     def _to_freecad(self):
+        self.select(self.session.keys)
+
+    def select(self, keys):
+        """Show these parts as selected in FreeCAD."""
         s = self.session
         self._own = True
         try:
             Gui.Selection.clearSelection()
-            for k in s.keys:
+            for k in keys:
                 Gui.Selection.addSelection(s.doc.Name, *parts.selection_path(s.doc, k))
         finally:
             self._own = False
@@ -266,15 +320,47 @@ class Control(QtCore.QObject):
         """Something moved or another part is selected: arrows and panel follow."""
         s, o = self.session, self.overlay
         if o:
-            if not self.hole_step:
+            if not self.hole_step and not self.making:
                 o.clear_marks()
-            show = s.keys and self.drag_on and not self.busy()
+            show = s.keys and self.drag_on and not self.making and not self.busy()
             o.show_arrows(s.engine.centre(s.keys) if show else None)
         self.panel.refresh()
+
+    # --------------------------------------------------------------- joints and spread
+    def slide(self, **what):
+        """For every step of a slider."""
+        s = self.session
+        if s is None or self.busy():
+            return
+        self.guard(lambda: s.slide(**what))
+        if self.overlay and s.keys and self.drag_on:
+            self.overlay.show_arrows(s.engine.centre(s.keys))
+        self.panel.show_offset()
+
+    def slid(self):
+        if self.session:
+            self.do(self.session.slid)
+
+    def start_making(self, name=None):
+        """New joint (name None) or change one."""
+        if self.session:
+            self.stop_holes(quiet=True)
+            self.stop_making()
+            self.session._joint_file()  # says so when the model was never saved
+            self.making = Making(self, name)
+            self.making.show()
+            self.changed()
+
+    def stop_making(self):
+        if self.making:
+            self.making.close()
+            self.making = None
+            self.panel.making_done()
 
     # -------------------------------------------------------------------- hole to hole
     def start_holes(self):
         if self.session:
+            self.stop_making()
             self.hole_step, self.first_hole = 1, None
             self.session.row = None
             self.changed()

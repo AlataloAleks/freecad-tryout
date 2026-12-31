@@ -3,7 +3,9 @@
 
 "move" is in mm and "turn" is an axis, an angle in degrees and the point it turns
 about: first turn, then move. Both in the frame of the App::Part that holds the
-part (for most models: the model's own axes). Unknown entries are kept as they are.
+part (for most models: the model's own axes). "joints" are the numbers of the joints
+that are not at their start, "spread" is how far the parts are pulled apart. Unknown
+entries are kept as they are.
 """
 import datetime
 import json
@@ -14,31 +16,33 @@ import FreeCAD as App
 
 from . import parts
 from .engine import State
-
-FORMAT = "tryout-layouts"
+from .spread import Spread
 
 
 class LayoutError(Exception):
     """Text for the user."""
 
 
-def path_for(doc):
+def path_for(doc, kind="layouts"):
     if not doc.FileName:
-        raise LayoutError("Save the model first. Layouts are kept in a file next to it.")
-    return os.path.splitext(doc.FileName)[0] + ".layouts.json"
+        raise LayoutError("Save the model first. %s are kept in a file next to it." % kind.capitalize())
+    return "%s.%s.json" % (os.path.splitext(doc.FileName)[0], kind)
 
 
-def load(path):
+def load(path, kind="layouts"):
+    """The whole file; an empty one when there is none. kind: layouts or joints."""
     if not os.path.exists(path):
-        return {"format": FORMAT, "version": 1, "layouts": []}
+        return {"format": "tryout-" + kind, "version": 1, kind: []}
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
-        if data.get("format") != FORMAT or not all("name" in x for x in data["layouts"]):
-            raise ValueError("not a layouts file")
+        if not isinstance(data, dict) or data.get("format") != "tryout-" + kind:
+            raise ValueError('it does not say "format": "tryout-%s"' % kind)
+        if not isinstance(data.get(kind), list) or not all(isinstance(x, dict) and isinstance(x.get("name"), str) for x in data[kind]):
+            raise ValueError('"%s" must be a list in which everything has a "name"' % kind)
         return data
-    except (ValueError, KeyError, TypeError, AttributeError, OSError) as e:
-        raise LayoutError("Cannot read %s (%s). The file is left as it is." % (os.path.basename(path), e))
+    except (ValueError, OSError) as e:
+        raise LayoutError("Cannot read %s: %s. The file is left as it is." % (os.path.basename(path), e))
 
 
 def store(path, data):
@@ -80,7 +84,14 @@ def to_dict(doc, state, name, centre_of):
             if key in keys:
                 d[word] = True
         out.append(d)
-    return {"name": name, "saved": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"), "parts": out}
+    lay = {"name": name, "saved": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"), "parts": out,
+           "joints": {k: round(v, 6) for k, v in state.joints.items()}, "spread": None}
+    if state.spread:
+        x = state.spread
+        lay["spread"] = {"percent": round(x.percent, 3), "way": "up" if x.up else "all", "by": "parts" if x.each else "groups"}
+        if x.keys is not None:
+            lay["spread"]["parts"] = list(x.keys)
+    return lay
 
 
 def _find_key(doc, d):
@@ -117,4 +128,15 @@ def from_dict(doc, layout):
                     keys.add(key)
         except (ValueError, TypeError, KeyError, AttributeError):
             missing.append(str(d.get("label", "?")) if isinstance(d, dict) else "?")
-    return State(moves, frozenset(hidden), frozenset(clear), frozenset(shown)), missing
+    joints, spread = {}, None
+    for name, v in (layout.get("joints") or {}).items():
+        if isinstance(v, (int, float)):
+            joints[name] = float(v)
+    x = layout.get("spread")
+    if isinstance(x, dict) and isinstance(x.get("percent"), (int, float)) and x["percent"] > 0:
+        keys = x.get("parts")
+        if keys is not None:
+            missing += [str(k) for k in keys if not parts.exists(doc, str(k))]
+            keys = tuple(str(k) for k in keys if parts.exists(doc, str(k)))
+        spread = Spread(min(100.0, float(x["percent"])), x.get("way") == "up", x.get("by") == "parts", keys)
+    return State(moves, frozenset(hidden), frozenset(clear), frozenset(shown), joints, spread), missing

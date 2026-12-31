@@ -25,6 +25,8 @@ class Mouse(QtCore.QObject):
         self.view = view
         self.gv = view.graphicsView()
         self.vp = self.gv.viewport()
+        self.off = False    # True: the view is gone or belongs to somebody else
+        self.vp.destroyed.connect(self._window_gone)
         self.vp.setMouseTracking(True)
         self.vp.installEventFilter(self)
         self.gv.installEventFilter(self)
@@ -32,18 +34,31 @@ class Mouse(QtCore.QObject):
         self.dragging = False
         self.eat = False    # broken off with Escape: the button is still down
         self.band = None
-        self.hover = QtCore.QTimer(self, singleShot=True, interval=30)
+        self.hover = QtCore.QTimer(singleShot=True, interval=30)
         self.hover.timeout.connect(self.c.guarded(self._hover_hole))
         self.at = None
 
     def remove(self):
+        """Let go of the view without touching its window: it may be closed already, and
+        calling a closed window can crash FreeCAD. Qt forgets a filter that is deleted.
+        No Python object of the window may stay: PySide would hand it out again, as
+        "already deleted", for a new window at the same place in memory."""
+        self.off = True
         self.hover.stop()
-        for w in (self.vp, self.gv):
-            try:
-                w.removeEventFilter(self)
-            except RuntimeError:  # the window is gone already
-                pass
+        self.hover.timeout.disconnect()
         self._end_band()
+        self.press, self.dragging = None, False
+        self.gv = self.vp = self.view = None
+        self.hover = None
+        QtCore.QTimer.singleShot(0, lambda me=self: None)  # freed after this event, not during it
+
+    def _window_gone(self, *_):
+        """The window is being closed: from here on nothing may use it."""
+        self.off = True
+        if self.hover:
+            self.hover.stop()
+        self.band = self.gv = self.vp = None
+        self.press, self.dragging = None, False
 
     # --------------------------------------------------------------------- helpers
     def pixel(self, ev):
@@ -85,14 +100,14 @@ class Mouse(QtCore.QObject):
                     break  # a face hides what is behind it
         return None
 
-    def key_at(self, info):
+    def key_at(self, info, deep=False):
         if not info or info.get("Document") is None:
             return None
         doc = self.c.session.doc
         top = info.get("ParentObject") or App.getDocument(info["Document"]).getObject(info["Object"])
         if top is None or top.Document.Name != doc.Name:
             return None
-        return parts.key_of(top, info.get("SubName") or "")
+        return (parts.deep_key if deep else parts.key_of)(top, info.get("SubName") or "")
 
     def handle_at(self, px):
         o = self.c.overlay
@@ -128,15 +143,18 @@ class Mouse(QtCore.QObject):
     # ---------------------------------------------------------------------- events
     def eventFilter(self, obj, ev):
         t = ev.type()
-        if t not in _WANTED or self.c.closed:
+        if self.off or t not in _WANTED or self.c.closed:
             return False
         return bool(self.c.guard(self._event, t, ev, obj))
 
     def _event(self, t, ev, obj):
         if t == E.KeyPress:
-            if ev.key() == QtCore.Qt.Key_Escape and (self.press or self.c.hole_step):
+            making = self.c.making and self.c.making.step
+            if ev.key() == QtCore.Qt.Key_Escape and (self.press or self.c.hole_step or making):
                 self.cancel()
                 self.c.stop_holes()
+                if making:
+                    self.c.making.set_step(None)
                 return True
             return False
         if obj is not self.vp or self.c.busy():
@@ -153,11 +171,17 @@ class Mouse(QtCore.QObject):
         self.press, self.dragging, self.eat = None, False, False
         mod, others = ev.modifiers(), ev.buttons() & ~QtCore.Qt.LeftButton
         ctrl, shift = mod == QtCore.Qt.ControlModifier, mod == QtCore.Qt.ShiftModifier
-        if others or not (self.c.drag_on or self.c.hole_step) or (mod and not ctrl and not shift):
+        making = self.c.making
+        if others or not (self.c.drag_on or self.c.hole_step or making) or (mod and not ctrl and not shift):
             return False
         px = self.pixel(ev)
         if self.on_cube(ev):
             return False
+        if making:
+            if not making.step or self.info(px) is None:
+                return False
+            self.press = ("make", px, None)
+            return True
         if self.c.hole_step:
             hole = self.hole_at(px)
             if hole is None and self.info(px) is None:
@@ -184,7 +208,7 @@ class Mouse(QtCore.QObject):
         if self.eat:
             return True
         if self.press is None:
-            if self.c.hole_step and not ev.buttons():
+            if (self.c.hole_step or self.c.making) and not ev.buttons():
                 if not self.hover.isActive():
                     self.hover.start()
             elif not ev.buttons() and self.c.overlay:
@@ -192,7 +216,7 @@ class Mouse(QtCore.QObject):
             return False
         kind, start, data = self.press
         if not self.dragging:
-            if math.hypot(px[0] - start[0], px[1] - start[1]) < CLICK * self.vp.devicePixelRatioF() or kind == "hole":
+            if math.hypot(px[0] - start[0], px[1] - start[1]) < CLICK * self.vp.devicePixelRatioF() or kind in ("hole", "make"):
                 return True
             self._start(kind, start, data)
         if kind == "band":
@@ -254,6 +278,9 @@ class Mouse(QtCore.QObject):
         self.press, self.dragging = None, False
         if kind == "hole":
             self.c.hole_clicked(data)
+        elif kind == "make":
+            if self.c.making:
+                self.c.making.clicked(start)
         elif kind == "band":
             if was_drag:
                 self._end_band()
@@ -304,6 +331,8 @@ class Mouse(QtCore.QObject):
     def _hover_hole(self):
         if self.c.hole_step and self.at:
             self.c.hole_hover(self.hole_at(self.at))
+        elif self.c.making and self.at:
+            self.c.making.hover(self.at)
 
 
 _WANTED = {E.MouseButtonPress, E.MouseButtonRelease, E.MouseButtonDblClick, E.MouseMove, E.KeyPress}

@@ -56,4 +56,48 @@ def pictures():
     App.closeDocument(d.Name)
 
 
-run(pictures)
+def arm():
+    d, src = make_arm("Example")
+    p = panel.current
+    p.c.attach()
+    s = p.c.session
+    s.set_joints(dict(Turn=-25, Shoulder=70, Elbow=-65, Reach=20))
+    p.c.changed()
+    p.widget().ensureWidgetVisible(p.joint_box)
+    view().fitAll()
+    picture("6_joints.png")
+    App.closeDocument(d.Name)
+    App.closeDocument(src.Name)
+    pump(0.2)
+
+
+def apart():
+    """A box with a seal, a lid and four pins."""
+    import Part
+    d = App.newDocument("Example2")
+    corners = [(x, y) for x in (8, 72) for y in (8, 52)]
+    pins = lambda s: s.cut(Part.makeCompound([Part.makeCylinder(2.5, 80, V(x, y, -10)) for x, y in corners]))
+    room = Part.makeBox(52, 32, 40, V(14, 14, 4))
+    for n, shape, colour in (("Box", pins(Part.makeBox(80, 60, 25).cut(room)), (0.35, 0.6, 0.85)),
+                             ("Board", Part.makeBox(48, 28, 3, V(16, 16, 10)), (0.4, 0.7, 0.45)),
+                             ("Seal", pins(Part.makeBox(80, 60, 2, V(0, 0, 25)).cut(room)), (0.3, 0.3, 0.32)),
+                             ("Lid", pins(Part.makeBox(80, 60, 5, V(0, 0, 27))), (0.95, 0.6, 0.2))):
+        o = d.addObject("Part::Feature", n)
+        o.Shape, o.ViewObject.ShapeColor = shape, colour
+    for i, (x, y) in enumerate(corners):
+        o = d.addObject("Part::Feature", "Pin%d" % (i + 1))
+        o.Shape = Part.makeCylinder(2.4, 22, V(x, y, 10)).fuse(Part.makeCylinder(4.5, 4, V(x, y, 32)))
+        o.ViewObject.ShapeColor = (0.75, 0.77, 0.8)
+    d.recompute()
+    p = panel.current
+    p.c.attach()
+    p.c.session.set_spread(100, up=True, each=True)
+    p.c.changed()
+    p.widget().ensureWidgetVisible(p.spread_box)
+    view().viewIsometric()
+    view().fitAll()
+    picture("7_spread_apart.png")
+    App.closeDocument(d.Name)
+
+
+run(pictures, arm, apart)

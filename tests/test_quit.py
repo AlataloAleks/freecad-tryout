@@ -26,6 +26,13 @@ def go():
     s.pick("Lug")
     s.shift(App.Vector(0, 0, 30))
     s.toggle_clear()
+    s.set_spread(30)
+    make_arm()  # and a joint inside a linked file
+    p.c.attach()
+    p.c.session.set_joints({"Shoulder": 80})
+    for d2 in App.listDocuments().values():  # saved by a script: the flag is still on, take it off
+        Gui.getDocument(d2.Name).Modified = False
+    log("joints:", p.c.session.state.joints)
     log("moved:", list(s.state.moves), "modified:", Gui.getDocument(d.Name).Modified)
     QtCore.QTimer.singleShot(1500, lambda: (log("asked:", QtWidgets.QApplication.activeModalWidget()), log_file.flush()))
     QtCore.QTimer.singleShot(200, Gui.getMainWindow().close)

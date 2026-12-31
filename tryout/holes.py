@@ -8,8 +8,9 @@ import Part
 
 from . import parts
 
-# centre and axis in world coordinates as drawn; key = part it belongs to
-Hole = namedtuple("Hole", "key centre axis radius")
+# centre and axis in world coordinates as drawn; key = part it belongs to,
+# piece = the same or, inside a linked file, the part of that file (a deep key)
+Hole = namedtuple("Hole", "key centre axis radius piece", defaults=(None,))
 SAME = 0.01  # mm
 
 
@@ -43,19 +44,45 @@ def _end_near(f, centre, axis, point):
     return centre + axis * t
 
 
-def under(engine, info):
-    """Hole for what the view picked (getObjectInfo), or None. A click on the round
-    wall, on the edge, or on the flat face right next to the edge all count."""
-    doc = engine.doc
-    top = info.get("ParentObject") or doc.getObject(info["Object"])
+def _picked(engine, info):
+    """(key, deep key, picked shape) or None."""
+    top = info.get("ParentObject") or engine.doc.getObject(info["Object"])
     sub = info.get("SubName") or info.get("Component", "")
     if top is None or not sub.rsplit(".", 1)[-1].startswith(("Face", "Edge")):
         return None
-    key = parts.key_of(top, sub)
+    key, piece = parts.key_of(top, sub), parts.deep_key(top, sub)
     s = top.getSubObject(sub)
-    if key is None or s is None or not hasattr(s, "ShapeType"):
+    if key is None or piece is None or s is None or not hasattr(s, "ShapeType"):
         return None
-    m = engine.drawn_from_model(key)
+    return key, piece, s
+
+
+def axis_under(engine, info):
+    """(deep key, point, direction) of a round face, round edge or straight edge, as drawn."""
+    found = _picked(engine, info)
+    if found is None:
+        return None
+    _, piece, s = found
+    c = s.Surface if s.ShapeType == "Face" else getattr(s, "Curve", None)
+    if isinstance(c, (Part.Cylinder, Part.Cone, Part.Toroid, Part.Circle)):
+        p, d = c.Center, c.Axis
+    elif isinstance(c, Part.Line) and s.Vertexes:
+        ends = s.Vertexes[0].Point, s.Vertexes[-1].Point
+        p, d = (ends[0] + ends[1]) * 0.5, ends[1] - ends[0]
+    else:
+        return None
+    m = engine.drawn_from_model(piece)
+    return piece, m.multVec(p), m.Rotation.multVec(d).normalize()
+
+
+def under(engine, info):
+    """Hole for what the view picked (getObjectInfo), or None. A click on the round
+    wall, on the edge, or on the flat face right next to the edge all count."""
+    found = _picked(engine, info)
+    if found is None:
+        return None
+    key, piece, s = found
+    m = engine.drawn_from_model(piece)
     p = m.inverse().multVec(App.Vector(info["x"], info["y"], info["z"]))
     found = None
     if s.ShapeType == "Face":
@@ -72,7 +99,7 @@ def under(engine, info):
         found = (s.Curve.Center, s.Curve.Axis, s.Curve.Radius)
     if not found:
         return None
-    return Hole(key, m.multVec(found[0]), m.Rotation.multVec(found[1]).normalize(), found[2])
+    return Hole(key, m.multVec(found[0]), m.Rotation.multVec(found[1]).normalize(), found[2], piece)
 
 
 def line_up(moving, target):
@@ -91,11 +118,11 @@ def row(engine, hole):
     """Centres of the equal, parallel holes in one straight line through this hole,
     in order; [centre] when it is alone."""
     doc = engine.doc
-    top, sub = parts.selection_path(doc, hole.key)
+    top, sub = parts.selection_path(doc, hole.piece or hole.key)
     shape = doc.getObject(top).getSubObject(sub) if sub else Part.getShape(doc.getObject(top))
     if shape is None or shape.isNull():
         return [hole.centre]
-    m = engine.drawn_from_model(hole.key)
+    m = engine.drawn_from_model(hole.piece or hole.key)
     axis, c0 = hole.axis, hole.centre
     rounds = [(f.Surface.Center, f.Surface.Axis, f.Surface.Radius) for f in shape.Faces
               if isinstance(f.Surface, Part.Cylinder) and _far_round(f)]

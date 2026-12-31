@@ -1,7 +1,8 @@
 # Try out
 
 A FreeCAD add-on to handle any open model like a 3D viewer: click a part, hide it, look
-through it, drag it off, snap it, put it back. **The model does not change.** It works
+through it, drag it off, snap it, put it back. Turn legs, arms and lids with sliders, and spread
+all parts apart. **The model does not change.** It works
 offline and is plain Python; FreeCAD brings everything it needs. Tested with FreeCAD 26.3 on Linux.
 
 ![A part dragged away, with the Try out panel](screenshots/2_part_dragged.png)
@@ -13,7 +14,7 @@ offline and is plain Python; FreeCAD brings everything it needs. Tested with Fre
    For another system or version, type `App.getUserAppDataDir()` in FreeCAD's Python console: `Mod` belongs in that folder.
 3. Start FreeCAD. The orange block button is in the **View** toolbar, and **View > Try out** is in the menu, in every workbench.
 
-**Remove:** close FreeCAD and delete the `TryOut` folder from `Mod`. Layout files next to your models stay.
+**Remove:** close FreeCAD and delete the `TryOut` folder from `Mod`. Layout and joint files next to your models stay.
 Models need nothing from the add-on.
 
 ## Use
@@ -27,6 +28,8 @@ Models need nothing from the add-on.
 | Steps | **Snap** 1, 5 or 10 mm, counted from the start. Rings then turn in steps of 15°. An orange line shows where it snaps. |
 | Hole to hole | Press it, click a hole on the part that moves, then a hole on another part. The axes line up, the height stays. **Next hole** / **Previous hole** step along a row of equal holes. |
 | Hide, Show only this, See-through | Buttons. **Show all** brings back what you hid here, not what is hidden in the model. |
+| Turn a joint | Drag its slider or type a number. **Reset joints** puts them all back. |
+| Spread the parts apart | **Spread apart**, 0 to 100 %. All directions or up only, whole groups or each part, everything or the selected parts only. |
 | Go back | **Put this back**, **Put everything back**, **Undo**, **Redo** |
 | Keep an arrangement | **Layouts > Save**. It is kept in `<model name>.layouts.json` next to the model. |
 
@@ -35,6 +38,34 @@ Models need nothing from the add-on.
 - Untick **Drag parts with the left mouse button** to pick faces and edges as usual. While a sketch or a FreeCAD task is open, the mouse is FreeCAD's anyway.
 - Closing the panel puts the view back. Open it again and press **Undo** to get your try-out back (until the document is closed).
 - If every part of a model is switched off (for example saved by a script without view data), the panel offers **Show the parts**, in the view only.
+
+## Joints
+![An arm with joint sliders](screenshots/6_joints.png)
+
+Make them once per model; they are kept in `<model name>.joints.json` next to it.
+1. Select the parts that move and press **New joint …**. For parts inside a linked file, press it first and then click the parts.
+2. Click the axis: a hole, a round face, or a straight edge. For a mesh, type the point and direction.
+3. **Turning** or **Sliding**, a name, the limits, and the number for the position as it is in the model (for example 30° for a knee that is drawn bent). **Other way** swaps plus and minus.
+4. **Carried by**: the joint that takes this one along. Hip carries knee: then the hip needs only the thigh as its part, and the knee the shin and the foot.
+5. **Save joint**. The **…** beside a slider changes or deletes it.
+
+The file is easy to write by hand too:
+```json
+{"format": "tryout-joints", "version": 1, "joints": [
+  {"name": "Shoulder", "group": "Arm", "kind": "turning",
+   "point": [0, 0, 88], "direction": [0, -1, 0],
+   "limits": [-30, 120], "start": 10, "parts": ["Upper"]},
+  {"name": "Elbow", "group": "Arm", "kind": "turning",
+   "point": [100, 0, 88], "direction": [0, -1, 0],
+   "limits": [-150, 150], "start": 0, "parts": ["Lower", "Tool"], "parent": "Shoulder"}]}
+```
+- `parts`: internal names, as FreeCAD shows them in the status bar. `Robot/Leg` is the part `Leg` in the file that the link `Robot` shows. A group name stands for everything in it.
+- `point` and `direction`: in the model's axes, at the position in the model. With `"within": "Robot"` they are in the axes of that part, so they stay right when it gets another place. Plus turns right-handed about the direction.
+- `kind`: `turning` in degrees, `sliding` in mm. `start`: the number for the position in the model.
+- A changed file is read again when you come back to the model. What cannot be used is named in the panel, and the rest works. A file that cannot be read is never overwritten.
+- If you save the model under a new name, copy the joints file along.
+
+![Spread apart](screenshots/7_spread_apart.png)
 
 ## Why the model stays as it is
 FreeCAD draws each part through a few drawing nodes (Coin). The add-on changes only the
@@ -48,7 +79,11 @@ are shown at their true places.
 - FreeCAD's own **measuring** and its own **box selection** still use the original place. So do section cuts and exports.
 - The eye in the tree does not show what is hidden here.
 - Hiding or showing a part with FreeCAD (Space) is a real change of the model, as always, and wins over **Hide** in the panel.
-- A link is one part. Parts inside a linked assembly cannot be moved one by one yet.
+- For moving by hand, hiding and see-through a link is one part. Only joints reach the parts inside it.
+- **Joints inside a linked file:** FreeCAD draws all links to one file from the same nodes. So a second link to it in the same model shows the same pose. Only the model in the active window does this: in the file's own window, or in another model that links it, the parts stand as in the model. Going back to your model brings the pose back. Closing the panel puts everything back, in all windows.
+- A link with a scale other than 1 cannot have joints inside it.
+- `start` is a fixed number. If the pose in the model itself changes, change `start` (and the axis, when it is not `within` a part).
+- Spread apart takes a link as one part. "Up only" lifts parts until they are free of each other, so many stacked parts go high.
 - If an original and its links are in the same view, see-through on the original can also show on its links.
 - Hole to hole needs real CAD shapes; meshes have no holes to find. It accepts anything at least half round, so also shafts and slot ends, not rounded corners.
 - After **Hide** a changed display mode (As Is, Wireframe ...) can bring the part back; press Hide again.
@@ -57,25 +92,24 @@ are shown at their true places.
 
 ## Layout file
 Plain JSON. `move` in mm; `turn` = axis, angle and the point it turns about (turn first, then move), both in the frame
-of the App::Part that holds the part. Parts are found by internal name, then by label. Missing ones are named in the
+of the App::Part that holds the part. `joints` holds the joint numbers that are not at their start, `spread` the spread. Parts are found by internal name, then by label. Missing ones are named in the
 panel and skipped. Entries the add-on does not know are kept.
 
 ## Code
 | File | What |
 |---|---|
 | `tryout/parts.py` | which part or group a click means (only reads) |
-| `tryout/engine.py` | the only file that changes the view; takes a `State` (moves, hidden, clear, shown) |
+| `tryout/engine.py` | the only file that changes the view; takes a `State` (moves, hidden, clear, shown, joints, spread) |
 | `tryout/session.py` | selection, undo and actions for one document; usable from scripts |
 | `tryout/layouts.py`, `holes.py`, `lens.py` | layout file, hole finding, world point to pixel |
+| `tryout/joints.py`, `spread.py` | joints file and chains, how far each part goes when spread (only read the model) |
+| `tryout/making.py`, `jointbox.py`, `widgets.py` | New joint, sliders |
 | `tryout/overlay.py`, `mouse.py`, `control.py`, `panel.py`, `command.py` | arrows and marks, mouse, glue, panel, button |
-
-Planned: joint sliders from a small JSON file, and spreading parts apart. Both should compute displacements per part and
-hand them to `Engine.apply()` as a `State`. Parts inside a linked assembly are objects of the assembly's own document,
-so they need an `Engine` for that document.
 
 FreeCAD 26.3 traps found on the way (keep in mind when changing the code):
 - A Gui document observer with `slotChangedObject` crashes FreeCAD when it reads `vp.Object` while a file is opened.
 - Reading `obj.Mesh` from Python makes FreeCAD crash when it is closed (`tests/test_quit.py` shows it).
+- Never call a 3D view's Qt window (`view.graphicsView()`) after it is closed: FreeCAD can crash. And keep no Python object of it: a new window at the same place in memory then comes back as "already deleted" (`tests/test_closing.py`).
 - `getPointOnViewport` and `projectPointToLine` are off when the 3D view is taller than wide.
 
 ## Tests
@@ -87,6 +121,15 @@ tests/hidden_freecad.sh tests/test_model.py
 ```
 ```bash
 tests/hidden_freecad.sh tests/test_mouse.py
+```
+```bash
+tests/hidden_freecad.sh tests/test_joints.py
+```
+```bash
+tests/hidden_freecad.sh tests/test_joint_mouse.py
+```
+```bash
+tests/hidden_freecad.sh tests/test_closing.py
 ```
 ```bash
 tests/hidden_freecad.sh tests/test_quit.py

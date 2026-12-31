@@ -170,6 +170,23 @@ class Overlay:
         r = max(hole.radius * 2.5, 6.0)
         _lines(self._mark(), ring + [hole.centre - a * r, hole.centre + a * r], [len(ring), 2], 4)
 
+    def mark_axis(self, point, direction, length, turning=True):
+        """A long line with an arrow head: where a joint turns or slides."""
+        a = App.Vector(direction).normalize()
+        u = a.cross(AXES[min(range(3), key=lambda i: abs(a[i]))]).normalize()
+        v = a.cross(u)
+        tip, r = point + a * length, length * 0.12
+        pts, counts = [point - a * length, tip], [2]
+        for w in (u, v, u * -1, v * -1):
+            pts += [tip, tip - a * r * 2 + w * r]
+            counts.append(2)
+        if turning:  # which way is plus
+            ring = [point + (u * math.cos(t) + v * math.sin(t)) * r * 2 for t in [math.pi * i / 16 for i in range(27)]]
+            back = ring[-1] - ring[-4]
+            pts += ring + [ring[-1] - back + (ring[-1] - point) * 0.3, ring[-1], ring[-1] - back - (ring[-1] - point) * 0.3]
+            counts += [len(ring), 3]
+        _lines(self._mark(), pts, counts, 3)
+
     def remove(self):
         self.sensor.detach()
         self.centre = None

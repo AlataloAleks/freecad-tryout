@@ -2,11 +2,13 @@
 """Everything the tool knows about one document: selection, undo, actions.
 No Qt and no mouse here, so tests and scripts can use it directly."""
 import math
+import os
 
 import FreeCAD as App
 
-from . import layouts, parts
+from . import joints, layouts, parts
 from .engine import EMPTY, Engine
+from .spread import Spread
 
 AXES = (App.Vector(1, 0, 0), App.Vector(0, 1, 0), App.Vector(0, 0, 1))
 
@@ -27,6 +29,9 @@ class Session:
         self.name = ""
         self.layout_file = None  # only for tests; normally next to the model
         self.row = None       # hole row for next/previous, see holes.py
+        self.joint_note = ""  # what is wrong with the joints file, for the user
+        self._read_from, self._raw = None, []
+        self.read_joints()
 
     state = property(lambda self: self.engine.state)
 
@@ -75,6 +80,8 @@ class Session:
     can_redo = property(lambda self: self.at < len(self.history) - 1)
 
     def undo(self, step=-1):
+        if self.state != self.history[self.at]:
+            self.slid()  # a slider that was moved with the keys a moment ago
         if 0 <= self.at + step < len(self.history):
             self.at += step
             self.row = None
@@ -83,11 +90,119 @@ class Session:
     def redo(self):
         self.undo(+1)
 
+    # --------------------------------------------------------------------- joints
+    def _joint_file(self):
+        return self.joint_file or layouts.path_for(self.doc, "joints")
+
+    joint_file = None  # only for tests; normally next to the model
+
+    def read_joints(self, again=False):
+        """Load the joints file when it is new or changed. True when something changed."""
+        try:
+            path = self._joint_file()
+            now = (path, os.stat(path).st_mtime_ns) if os.path.exists(path) else None
+        except layouts.LayoutError:
+            now = None
+        if now == self._read_from and not again:
+            return False
+        self._read_from = now
+        self.joint_note, self._raw = "", []
+        if now:
+            try:
+                self._raw = joints.load(now[0])["joints"]
+            except layouts.LayoutError as e:
+                self.joint_note = str(e)
+        self.engine._dragging = False
+        self._rig()
+        self.engine.apply(self.state)
+        return True
+
+    def _rig(self):
+        self.engine._up.clear()  # objects may have come, gone or changed groups
+        rig = joints.Rig(self.engine, self._raw) if self._raw else None
+        self.engine.rig = rig
+        self.engine.linked = rig.documents(self.doc) - {self.doc.Name} if rig else set()
+        if rig:
+            self.joint_note = "\n".join(rig.notes)
+
+    def model_changed(self):
+        self._rig()
+        self.engine.reapply()
+
+    joints = property(lambda self: self.engine.rig.joints if self.engine.rig else {})
+
+    def joint_value(self, name):
+        return self.engine.rig.value(self.state.joints, name)
+
+    def slide(self, joints=None, spread=0):
+        """Show other joint values {name: value} or another spread, for every mouse step.
+        Not an undo step until slid() is called."""
+        s = self.state
+        if joints:
+            now = dict(s.joints)
+            for n, v in joints.items():
+                j = self.joints.get(n)
+                if j is None:
+                    continue  # its parts are gone since
+                now[n] = j.clamp(v)
+                if abs(now[n] - j.start) < 1e-9:
+                    del now[n]
+            s = s._replace(joints=now)
+        if spread != 0:
+            s = s._replace(spread=spread if spread and spread.percent > 0 else None)
+        self.engine.state = s
+        self.engine.place()
+        self.engine._dragging = True  # from the second step on the nodes are known
+
+    def slid(self):
+        """The slider was let go: one undo step."""
+        self.engine._dragging = False
+        self.row = None
+        self.commit(self.state)
+
+    def set_joints(self, values):
+        self.slide(values)
+        self.slid()
+
+    def reset_joints(self):
+        self.commit(self.state._replace(joints={}))
+
+    def set_spread(self, percent, up=False, each=False, only_selected=False):
+        self.slide(spread=self.spread_for(percent, up, each, only_selected))
+        self.slid()
+
+    def spread_for(self, percent, up, each, only_selected):
+        return Spread(percent, up, each, tuple(self.keys) if only_selected and self.keys else None)
+
+    def raw_joint(self, name):
+        return next(x for x in self._raw if x["name"] == name)
+
+    def write_joint(self, old_name, raw):
+        """Make a joint (old_name None) or change one, in the file next to the model."""
+        path = self._joint_file()
+        data = joints.load(path)
+        joints.change(data, old_name, raw)
+        layouts.store(path, data)
+        new = raw["name"]
+        if old_name and new != old_name:
+            for i, s in enumerate(self.history):
+                if old_name in s.joints:
+                    self.history[i] = s._replace(joints={new if k == old_name else k: v for k, v in s.joints.items()})
+            self.engine.state = self.history[self.at]
+        self.read_joints(again=True)
+
+    def delete_joint(self, name):
+        path = self._joint_file()
+        data = joints.load(path)
+        joints.remove(data, name)
+        layouts.store(path, data)
+        self.read_joints(again=True)
+
     # --------------------------------------------------------------------- moving
     def begin_move(self):
         """Remember where the selected parts are; then call moved_by() as often as needed."""
         s, e = self.state, self.engine
-        self._from = [(k, e.frame(k), s.moves.get(k, App.Placement())) for k in self.keys]
+        self._from = [(k, e.frame(k).multiply(e.before(k)), s.moves.get(k, App.Placement())) for k in self.keys]
         for k, _, disp in self._from:
             e.set_move(k, disp)  # makes sure the nodes are known
         e._dragging = True
@@ -103,8 +218,6 @@ class Session:
         if world is not None:
             for k, f, disp in self._from:
                 moves[k] = f.inverse().multiply(world).multiply(f).multiply(disp)
-        for k in set(self.engine._moved) - set(moves):
-            self.engine._unmove(k)
         self.commit(self.state._replace(moves=moves))
 
     def move(self, world):
@@ -133,7 +246,7 @@ class Session:
     def _middle(self, key, original):
         c = self.engine.corners(key, original)
         if not c:
-            return self.engine.frame(key, original).multiply(self.engine._value(key, original)).Base
+            return self.engine.place_of(key, original).Base
         return sum(c, App.Vector()) / 8.0
 
     def set_offset(self, axis, mm):
@@ -190,13 +303,18 @@ class Session:
         keys = set(self.keys)
         gone = [k for k in self.state.moves if k in keys or parts.split(k)[0] in keys
                 or keys & {p.Name for p in parts.geo_parents(self.doc.getObject(parts.split(k)[0]))}]
-        self.commit(self.state._replace(moves={k: v for k, v in self.state.moves.items() if k not in gone}))
+        # joints of which every part is selected, or sits inside a selected part
+        inside = lambda k: k in keys or not keys.isdisjoint(parts.carriers(self.doc, k))
+        still = {}
+        for n, v in self.state.joints.items():
+            mine = [k for k, seat in self.engine.rig.seats.items() if seat[2] == n] if self.engine.rig else []
+            if not mine or not all(inside(k) for k in mine):
+                still[n] = v
+        self.commit(self.state._replace(moves={k: v for k, v in self.state.moves.items() if k not in gone}, joints=still))
 
     def put_everything_back(self):
         """The view as FreeCAD draws the model. One undo step, so Undo brings the try-out back."""
         self.engine._dragging = False
-        for k in set(self.engine._moved) - set(self.state.moves):
-            self.engine._unmove(k)  # a drag that was broken off
         self.row = None
         self.commit(EMPTY)
 
@@ -234,6 +352,8 @@ class Session:
             raise layouts.LayoutError("There is no layout called %s." % name)
         state, missing = layouts.from_dict(self.doc, lay)
         self.row = None
+        missing += ["joint " + n for n in state.joints if n not in self.joints]
+        state = state._replace(joints={n: self.joints[n].clamp(v) for n, v in state.joints.items() if n in self.joints})
         self.commit(state)
         return missing
 

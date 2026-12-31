@@ -1,29 +1,23 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 """The Try out panel."""
+import os
+import re
+
 import FreeCADGui as Gui
 from PySide import QtCore, QtWidgets
 
 from .control import Control
+from .jointbox import JointBox, SpreadBox
+from .widgets import SMALL, NumberField
 
 W = QtWidgets
-SMALL = "QPushButton { min-width: 24px; padding-left: 3px; padding-right: 3px }"
 
-
-class MmField(W.QDoubleSpinBox):
-    """Number field that does not change when the wheel scrolls past it."""
-
-    def __init__(self):
-        super().__init__()
-        self.setRange(-100000, 100000)
-        self.setDecimals(2)
-        self.setSuffix(" mm")
-        self.setButtonSymbols(W.QAbstractSpinBox.NoButtons)
-        self.setAlignment(QtCore.Qt.AlignRight)
-        self.setKeyboardTracking(False)
-        self.setMinimumHeight(32)
-
-    def wheelEvent(self, ev):
-        ev.ignore()
+def version():
+    try:
+        with open(os.path.join(os.path.dirname(os.path.dirname(__file__)), "package.xml"), encoding="utf-8") as f:
+            return re.search(r"<version>(.*?)</version>", f.read()).group(1)
+    except (OSError, AttributeError):
+        return ""
 
 
 class Panel(W.QDockWidget):
@@ -62,12 +56,12 @@ class Panel(W.QDockWidget):
         self.b[text] = b
         return b
 
-    def _row(self, *widgets):
+    def _row(self, *widgets, box=None):
         r = W.QHBoxLayout()
         r.setSpacing(5)
         for w in widgets:
             r.addWidget(w)
-        self.box.addLayout(r)
+        (self.box if box is None else box).addLayout(r)
         return r
 
     def _head(self, text):
@@ -75,7 +69,7 @@ class Panel(W.QDockWidget):
         t.setContentsMargins(0, 6, 0, 0)
         self.box.addWidget(t)
 
-    def _choice(self, items, f, what=""):
+    def _choice(self, items, f, what="", box=None):
         """Row of buttons of which one is on; returns the group."""
         g = W.QButtonGroup(self)
         bs = []
@@ -91,7 +85,7 @@ class Panel(W.QDockWidget):
             bs.append(b)
         bs[0].setChecked(True)
         g.idClicked.connect(f)
-        self._row(*bs)
+        self._row(*bs, box=box)
         return g
 
     def _build(self):
@@ -121,6 +115,11 @@ class Panel(W.QDockWidget):
         self._row(self._button("See-through", "Look through the selected parts. Click again: solid", S("toggle_clear")),
                   self._button("Show all", "Show what you hid here, and make everything solid", S("show_all")))
 
+        self.joint_box = JointBox(self)
+        self.box.addWidget(self.joint_box)
+        self.spread_box = SpreadBox(self)
+        self.box.addWidget(self.spread_box)
+
         self._head("Move")
         self.drag = W.QCheckBox("Drag parts with the left mouse button")
         self.drag.setToolTip("Off: the left button works as always in FreeCAD, for example to pick a face")
@@ -132,7 +131,7 @@ class Panel(W.QDockWidget):
         for i, axis in enumerate("XYZ"):
             t = W.QLabel(axis)
             t.setStyleSheet("font-weight: bold; color: %s" % ("#d92929", "#1f9e29", "#2f62e6")[i])
-            fld = MmField()
+            fld = NumberField()
             fld.setToolTip("Distance from the start along %s. Type a number and press Enter" % axis)
             fld.valueChanged.connect(lambda v, i=i: self.c.do(self.c.session.set_offset, i, v) if self.c.session else None)
             self.fields.append(fld)
@@ -174,7 +173,7 @@ class Panel(W.QDockWidget):
                   self._button("Open", "Show this layout", self._open))
         self._row(self._button("Rename …", "Give this layout another name", self._rename),
                   self._button("Delete", "Delete this layout", self._delete))
-        note = W.QLabel("Only the view changes, your model stays as it is. FreeCAD's own measuring still shows the original place.")
+        note = W.QLabel("Only the view changes, your model stays as it is. FreeCAD's own measuring still shows the original place.\nTry out " + version())
         note.setWordWrap(True)
         note.setEnabled(False)
         self.box.addWidget(note)
@@ -200,6 +199,9 @@ class Panel(W.QDockWidget):
     def _holes(self):
         self.c.guard(self.c.start_holes if not self.c.hole_step else self.c.stop_holes)
         self._enable()
+
+    def making_done(self):
+        self.say("")
 
     def holes_done(self):
         self.b["Hole to hole"].setChecked(False)
@@ -268,9 +270,7 @@ class Panel(W.QDockWidget):
         s = self.c.session
         off, deg = s.offset() if s else ((0, 0, 0), 0)
         for i, f in enumerate(self.fields):
-            f.blockSignals(True)
-            f.setValue(off[i])
-            f.blockSignals(False)
+            f.show_value(off[i])
         self.turned.setText("Turn" + (" (now %.4g°)" % deg if deg > 1e-4 else ""))
 
     def _enable(self):
@@ -299,6 +299,8 @@ class Panel(W.QDockWidget):
         self.name.setEnabled(bool(s and s.keys))
         self.all_hidden.setVisible(bool(s and s.nothing_drawn() and not s.state.hidden))
         self.pick.button(1 if self.c.level else 0).setChecked(True)
+        self.joint_box.refresh()
+        self.spread_box.refresh()
         self.show_offset()
         self._fill()
         self._enable()
