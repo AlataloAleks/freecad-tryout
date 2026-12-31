@@ -100,4 +100,22 @@ def apart():
     App.closeDocument(d.Name)
 
 
-run(pictures, arm, apart)
+def workbench():
+    if panel.current:
+        panel.current.close()
+    d, src = make_arm("Example3")
+    Gui.activateWorkbench("TryOutWorkbench")
+    pump(0.6)
+    s = panel.current.c.session
+    s.set_joints(dict(Turn=-25, Shoulder=60, Elbow=-50, Reach=15))
+    s.pick("Table")
+    panel.current.c.changed()
+    view().viewIsometric()
+    view().fitAll()
+    pump(0.8)
+    picture("8_workbench.png")
+    Gui.activateWorkbench("PartDesignWorkbench")
+    pump(0.3)
+
+
+run(pictures, arm, apart, workbench)

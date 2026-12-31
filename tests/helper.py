@@ -303,8 +303,52 @@ def make_arm(name="Arm", nested=False):
     return d, src
 
 
-def run(*tests):
-    """Run after FreeCAD is up, one FreeCAD for the whole file, then quit.
+def layout():
+    """Every toolbar and dock panel, and the saved settings about them. Not our own panel."""
+    import json
+    mw, W = Gui.getMainWindow(), QtWidgets
+    out = {}
+    for t in mw.findChildren(W.QToolBar):
+        out["toolbar " + t.objectName()] = [t.isHidden(), t.isVisible(), str(mw.toolBarArea(t)), t.geometry().getRect() if t.isVisible() else None,
+                                            t.isFloating(), mw.toolBarBreak(t), type(t.parent()).__name__]
+    for d in mw.findChildren(W.QDockWidget):
+        if d.windowTitle() != "Try out":
+            out["dock " + d.objectName()] = [d.isHidden(), d.isVisible(), str(mw.dockWidgetArea(d)), d.geometry().getRect() if d.isVisible() else None,
+                                             d.isFloating(), sorted(x.objectName() for x in mw.tabifiedDockWidgets(d)), type(d.parent()).__name__]
+    for t in mw.findChildren(W.QTabWidget):
+        if t.metaObject().className() == "Gui::OverlayTabWidget":
+            out["overlay " + t.objectName()] = [t.isHidden(), t.isVisible(), t.geometry().getRect() if t.isVisible() else None, [t.tabText(i) for i in range(t.count())]]
+    out["3D area"] = mw.centralWidget().geometry().getRect()
+    out["menu bar"] = mw.menuBar().isVisible()
+    out["status bar"] = mw.statusBar().isVisible()
+    return json.loads(json.dumps(out))
+
+
+def saved_layout(file=None):
+    """The settings about toolbars and dock panels, now in FreeCAD or in a user.cfg on the disk."""
+    import xml.etree.ElementTree as X
+    if file is None:
+        file = os.path.join(OUT, "settings.xml")
+        App.ParamGet("User parameter:BaseApp").Export(file)
+    out = {}
+
+    def walk(e, path):
+        for x in e:
+            p = path + [x.get("Name") or ""]
+            if x.tag == "FCParamGroup" or x.tag == "FCParameters":
+                walk(x, p)
+            elif "/MainWindow/Toolbars/" in "/".join(p) or "/MainWindow/DockWindows/" in "/".join(p) or p[-2:] == ["MainWindow", "MainWindowState"]:
+                out["/".join(p[-3:])] = x.get("Value") or x.text
+    walk(X.parse(file).getroot(), ["", ""])
+    return out
+
+
+def differences(a, b):
+    return ["%s: %s -> %s" % (k, str(a.get(k))[:150], str(b.get(k))[:150]) for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)]
+
+
+def run(*tests, end=None):
+    """Run after FreeCAD is up, one FreeCAD for the whole file, then quit, or do end().
     TRYOUT_ONLY=start,holes runs only these."""
     only = [x for x in os.environ.get("TRYOUT_ONLY", "").split(",") if x]
     tests = [t for t in tests if not only or t.__name__ in only]
@@ -331,5 +375,8 @@ def run(*tests):
                     log("REPORT", "\n".join(err[i:i + 14]))
             bad = [t for ok, t in results if not ok]
             log("%d checks, %d failed, %.0f s" % (len(results), len(bad), time.time() - t0))
-            os._exit(1 if bad else 0)
+            if end:
+                end()
+            else:
+                os._exit(1 if bad else 0)
     QtCore.QTimer.singleShot(1500, go)

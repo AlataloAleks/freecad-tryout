@@ -21,6 +21,8 @@ def version():
 
 
 class Panel(W.QDockWidget):
+    gone = QtCore.Signal()  # the panel is being closed
+
     def __init__(self, parent):
         super().__init__("Try out", parent)
         self.setObjectName("TryOutPanel")
@@ -102,6 +104,9 @@ class Panel(W.QDockWidget):
         self.msg.setWordWrap(True)
         self.msg.setTextFormat(QtCore.Qt.PlainText)
         self.box.addWidget(self.msg)
+        self.empty = W.QLabel("Use File > Open, or drop a file on the window: a FreeCAD model, STEP, STL ...")
+        self.empty.setWordWrap(True)
+        self.box.addWidget(self.empty)
         self.all_hidden = self._button("Show the parts", "Every part of this model is switched off. Draw them, in this view only.", S("show_model_hidden"))
         self.box.addWidget(self.all_hidden)
 
@@ -297,6 +302,7 @@ class Panel(W.QDockWidget):
         s = self.c.session
         self.name.setText("Open a model" if s is None else s.name or "Click a part")
         self.name.setEnabled(bool(s and s.keys))
+        self.empty.setVisible(s is None)
         self.all_hidden.setVisible(bool(s and s.nothing_drawn() and not s.state.hidden))
         self.pick.button(1 if self.c.level else 0).setChecked(True)
         self.joint_box.refresh()
@@ -306,6 +312,10 @@ class Panel(W.QDockWidget):
         self._enable()
 
     def closeEvent(self, ev):
+        if self.c.closed:  # closed already, Qt has only not deleted it yet
+            super().closeEvent(ev)
+            return
+        self.setObjectName("")  # a new panel may come before this one is gone
         if self._mdi:
             try:
                 self._mdi.subWindowActivated.disconnect(self.c.view_changed)
@@ -313,7 +323,9 @@ class Panel(W.QDockWidget):
                 pass
         self.c.close()
         global current
-        current = None
+        if current is self:
+            current = None
+        self.gone.emit()
         super().closeEvent(ev)
 
 
