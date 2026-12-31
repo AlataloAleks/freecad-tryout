@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<package format="1" xmlns="https://wiki.freecad.org/Package_Metadata">
+  <name>Try out</name>
+  <description>Move, hide and look through the parts of any open model without changing the model.</description>
+  <version>0.1.0</version>
+  <date>2026-12-31</date>
+  <maintainer email="338854577+AlataloAleks@users.noreply.github.com">AlataloAleks</maintainer>
+  <license file="LICENSE">LGPL-2.1-or-later</license>
+  <url type="repository" branch="main">https://github.com/AlataloAleks/freecad-tryout</url>
+  <url type="readme">https://github.com/AlataloAleks/freecad-tryout/blob/main/README.md</url>
+  <icon>icons/TryOut.svg</icon>
+  <freecadmin>26.3</freecadmin>
+  <content>
+    <other>
+      <name>Try out</name>
+      <subdirectory>./</subdirectory>
+    </other>
+  </content>
+</package>
